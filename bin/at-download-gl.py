@@ -14,6 +14,7 @@ Prerequisites:
 Examples:
   at-download-gl.py
       Interactive: pick a job from the latest master pipeline, save firmware.
+      Trigger-token pipelines are skipped.
   at-download-gl.py -p /dev/ttyUSB0
       Download from master, then flash to the given serial port.
   at-download-gl.py -p 0 -m
@@ -296,17 +297,58 @@ def parse_url(url_or_id: str) -> tuple[str, int]:
     )
 
 
+# source=trigger: "created by an API call authenticated with a trigger token"
+# (the "trigger token" badge). Those are not ordinary branch builds.
+TRIGGER_PIPELINE_SOURCE = "trigger"
+PIPELINE_LIST_PAGE_SIZE = 50
+PIPELINE_LIST_MAX_PAGES = 10
+
+
+def _is_trigger_pipeline(pipeline: dict[str, Any]) -> bool:
+    return pipeline.get("source") == TRIGGER_PIPELINE_SOURCE
+
+
 def find_latest_successful_pipeline(token: str, branch: str) -> dict[str, Any]:
-    query = urllib.parse.urlencode(
-        {"status": "success", "ref": branch, "per_page": "1", "page": "1"}
-    )
-    data = gitlab_json(f"{API_BASE}/pipelines?{query}", token)
-    if not isinstance(data, list) or not data:
+    """Latest successful pipeline on branch, skipping trigger-token pipelines."""
+    skipped = 0
+    newest_skipped: int | None = None
+    for page in range(1, PIPELINE_LIST_MAX_PAGES + 1):
+        query = urllib.parse.urlencode({
+            "status": "success",
+            "ref": branch,
+            "per_page": str(PIPELINE_LIST_PAGE_SIZE),
+            "page": str(page),
+            "order_by": "id",
+            "sort": "desc",
+        })
+        data = gitlab_json(f"{API_BASE}/pipelines?{query}", token)
+        if not isinstance(data, list) or not data:
+            break
+        for pipeline in data:
+            if _is_trigger_pipeline(pipeline):
+                skipped += 1
+                if newest_skipped is None:
+                    newest_skipped = pipeline.get("id")
+                continue
+            if skipped:
+                extra = f" (newest id={newest_skipped})" if newest_skipped else ""
+                _info(
+                    f"Skipped {skipped} trigger-token pipeline(s) on "
+                    f"'{branch}'{extra}."
+                )
+            return pipeline
+        if len(data) < PIPELINE_LIST_PAGE_SIZE:
+            break
+    if skipped:
         _die(
-            f"No successful GitLab pipeline on branch '{branch}'. "
+            f"No successful GitLab pipeline on branch '{branch}' "
+            f"after skipping {skipped} trigger-token pipeline(s). "
             "Push a build or choose another --branch."
         )
-    return data[0]
+    _die(
+        f"No successful GitLab pipeline on branch '{branch}'. "
+        "Push a build or choose another --branch."
+    )
 
 
 def get_pipeline(token: str, pipeline_id: int) -> dict[str, Any]:
@@ -1001,6 +1043,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  at-download-gl.py\n"
             "      Interactive: pick a job from the latest master pipeline,\n"
             "      save firmware zip/bin to the current directory.\n"
+            "      Trigger-token pipelines (API + trigger token) are skipped.\n"
             "\n"
             "  at-download-gl.py -p /dev/ttyUSB0\n"
             "      Download from master, then flash to that serial port.\n"
@@ -1032,7 +1075,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "-B", "--branch", default=DEFAULT_BRANCH,
-        help=f"Branch for latest successful pipeline (default: {DEFAULT_BRANCH})",
+        help=(
+            "Branch for latest successful pipeline, skipping trigger-token "
+            f"pipelines (default: {DEFAULT_BRANCH})"
+        ),
     )
     p.add_argument(
         "-c", "--chip", metavar="CHIP",
@@ -1127,6 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
             _info(
                 f"Pipeline: id={pipeline.get('id')} ref={pipeline.get('ref')} "
                 f"status={pipeline.get('status')} "
+                f"source={pipeline.get('source') or '?'} "
                 f"sha={(pipeline.get('sha') or '')[:8]}"
             )
             _info(f"Created: {pipeline.get('created_at', '?')}")
@@ -1142,6 +1189,7 @@ def main(argv: list[str] | None = None) -> int:
         _info(
             f"Pipeline: id={pipeline_id} ref={pipeline.get('ref')} "
             f"status={pipeline.get('status')} "
+            f"source={pipeline.get('source') or '?'} "
             f"sha={(pipeline.get('sha') or '')[:8]}"
         )
         _info(f"Created: {pipeline.get('created_at', '?')}")
