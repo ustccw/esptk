@@ -35,6 +35,7 @@ PROC = Path("/proc")
 CMD_MAX = 160
 _PID_RE = re.compile(r"pid=(\d+)")
 _LOCAL_PORT_RE = re.compile(r":(\d+)\s+\S+")
+_CMD_CTRL_RE = re.compile(r"[ \t]*[\x00-\x1f\x7f\u0085\u2028\u2029]+[ \t]*")
 
 
 # ---------------------------------------------------------------------------
@@ -158,11 +159,17 @@ def _cpu_pct(stat_text: str, uptime: float, clk: int) -> float:
     return 100.0 * (utime + stime) / clk / elapsed
 
 
+def _sanitize_cmd(text: str) -> str:
+    return _CMD_CTRL_RE.sub(" ", text).strip()
+
+
 def _cmdline(pid: int, comm: str) -> str:
     raw = _read_bytes(PROC / str(pid) / "cmdline")
-    if not raw:
-        return f"[{comm}]"
-    return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip() or f"[{comm}]"
+    if raw:
+        cmd = _sanitize_cmd(raw.decode("utf-8", "replace"))
+        if cmd:
+            return cmd
+    return f"[{_sanitize_cmd(comm) or pid}]"
 
 
 def _iter_pids() -> list[int]:
